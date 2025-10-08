@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Simple DNS Resolver</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+   Minimal, accessible, responsive styles 
+  <style>
+    :root{
+      --bg:#0b0c10; --panel:#111318; --text:#e8ecef; --muted:#9ca3af;
+      --accent:#3b82f6; --accent-600:#2563eb; --ok:#22c55e; --warn:#f59e0b; --border:#1f2330;
+    }
+    *{box-sizing:border-box}
+    body{
+      margin:0; background:var(--bg); color:var(--text);
+      font:16px/1.5 system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+    }
+    main{max-width:720px; margin:auto; padding:24px 16px; display:flex; flex-direction:column; gap:16px}
+    header h1{margin:0; font-size:1.5rem}
+    header p{margin:4px 0 0; color:var(--muted)}
+    .panel{background:var(--panel); border:1px solid var(--border); border-radius:12px; padding:16px}
+    form{display:flex; flex-direction:column; gap:12px}
+    .controls{display:flex; gap:8px; flex-wrap:wrap; align-items:center}
+    input[type="text"]{
+      flex:1 1 240px; min-width:200px;
+      background:#0f1117; color:var(--text); border:1px solid #242938; border-radius:8px; padding:10px 12px; outline:none;
+    }
+    input[type="text"]:focus{border-color:var(--accent); box-shadow:0 0 0 3px #3b82f633}
+    button{
+      background:var(--accent); color:white; border:0; border-radius:8px; padding:10px 14px; cursor:pointer; font-weight:600;
+    }
+    button:hover{background:var(--accent-600)}
+    button[disabled]{opacity:.5; cursor:not-allowed}
+    .status{min-height:1.5em; color:var(--muted)}
+    .status.ok{color:var(--ok)}
+    .status.warn{color:var(--warn)}
+
+    .summary{display:grid; gap:8px}
+    .summary-item{
+      background:#0f1117; border:1px solid var(--border); border-radius:10px; padding:10px; display:flex; justify-content:space-between; align-items:center; gap:8px;
+    }
+    .summary-item strong{font-weight:700}
+    .badge{font-size:.8rem; padding:2px 8px; border-radius:999px; background:#1b2235; color:#cbd5e1}
+
+    .results{display:grid; gap:12px}
+    .record{background:#0f1117; border:1px solid var(--border); border-radius:10px; padding:12px}
+    .record h3{margin:0 0 8px; font-size:1rem}
+    .kv{display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 0; border-top:1px dashed #232736}
+    .kv:first-of-type{border-top:0}
+    code{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color:#cbd5e1}
+
+    .sr-only{position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0}
+    footer{color:var(--muted); font-size:.9rem}
+
+    @media (min-width:600px){
+      .results{grid-template-columns:1fr 1fr}
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Simple DNS Resolver</h1>
+      <p>Enter a URL or hostname. We’ll find IPv4 (A), IPv6 (AAAA), and Alias (CNAME) using Google DNS-over-HTTPS.</p>
+    </header>
+
+    <section class="panel" aria-labelledby="form-title">
+      <h2 id="form-title" class="sr-only">Resolve DNS</h2>
+       Form enables Enter-to-resolve by default 
+      <form id="dnsForm">
+        <label for="hostInput" class="sr-only">Hostname or URL</label>
+        <input
+          id="hostInput"
+          type="text"
+          aria-label="Hostname or URL input"
+          aria-describedby="inputHelp"
+          placeholder="e.g. https://example.com or example.com"
+          value="https://example.com"
+          autocomplete="off"
+        />
+        <div id="inputHelp" class="status">Press Enter or click Resolve. Example is pre-filled.</div>
+        <div class="controls" role="group" aria-label="Actions">
+          <button id="resolveBtn" type="submit" aria-label="Resolve DNS for input">Resolve</button>
+          <button id="copyBtn" type="button" aria-label="Copy resolved IP address" disabled>Copy IP</button>
+          <div id="status" class="status" role="status" aria-live="polite"></div>
+        </div>
+      </form>
+    </section>
+
+     Quick Summary: simple words so IPs are easy to spot 
+    <section class="panel" aria-labelledby="summary-title">
+      <h2 id="summary-title" style="margin:0 0 8px;">Quick Summary</h2>
+      <div class="summary" id="summary">
+        <div class="summary-item" aria-live="polite">
+          <strong>IPv4 address (A):</strong>
+          <span><span id="sumA" class="badge">not found</span></span>
+        </div>
+        <div class="summary-item" aria-live="polite">
+          <strong>IPv6 address (AAAA):</strong>
+          <span><span id="sumAAAA" class="badge">not found</span></span>
+        </div>
+        <div class="summary-item" aria-live="polite">
+          <strong>Alias (CNAME):</strong>
+          <span><span id="sumCNAME" class="badge">none</span></span>
+        </div>
+      </div>
+    </section>
+
+     Detailed results: still shows TTLs and all answers 
+    <section class="panel" aria-labelledby="results-title">
+      <h2 id="results-title" style="margin:0 0 8px;">Detailed Records</h2>
+      <div id="results" class="results" role="region" aria-live="polite" aria-label="DNS results"></div>
+    </section>
+
+    <footer>
+      Uses Google DNS-over-HTTPS API: https://dns.google/resolve
+    </footer>
+  </main>
+
+   Compact, well-commented JavaScript 
+  <script>
+    // Element references
+    const form = document.getElementById('dnsForm');
+    const input = document.getElementById('hostInput');
+    const statusEl = document.getElementById('status');
+    const resultsEl = document.getElementById('results');
+    const copyBtn = document.getElementById('copyBtn');
+
+    // Quick Summary elements
+    const sumA = document.getElementById('sumA');
+    const sumAAAA = document.getElementById('sumAAAA');
+    const sumCNAME = document.getElementById('sumCNAME');
+
+    // Track which IP will be copied (prefer IPv4 over IPv6)
+    let copyTargetIP = '';
+    let copyTargetLabel = ''; // "IPv4" or "IPv6"
+
+    // Extract hostname from input (accepts full URLs or plain hostnames)
+    function extractHostname(raw) {
+      const val = (raw || '').trim();
+      if (!val) return '';
+      try {
+        const url = new URL(val.includes('://') ? val : 'http://' + val);
+        let host = url.hostname || '';
+        if (host.endsWith('.')) host = host.slice(0, -1);
+        return host;
+      } catch {
+        const m = val.match(/^\[?[A-Za-z0-9._:-]+\]?/);
+        return m ? m[0].replace(/^\[|\]$/g, '') : '';
+      }
+    }
+
+    // Status helper
+    function setStatus(msg, kind = '') {
+      statusEl.textContent = msg || '';
+      statusEl.className = 'status' + (kind ? ' ' + kind : '');
+    }
+
+    // DNS-over-HTTPS request for a given type
+    async function dohResolve(name, typeCode) {
+      const url = `https://dns.google/resolve?name=${encodeURIComponent(name)}&type=${typeCode}`;
+      const res = await fetch(url, { headers: { 'Accept': 'application/dns-json' } });
+      if (!res.ok) throw new Error('Network error: ' + res.status);
+      return res.json();
+    }
+
+    // Reset summary and copy state
+    function resetSummary() {
+      sumA.textContent = 'not found';
+      sumAAAA.textContent = 'not found';
+      sumCNAME.textContent = 'none';
+      copyTargetIP = '';
+      copyTargetLabel = '';
+      copyBtn.textContent = 'Copy IP';
+      copyBtn.disabled = true;
+    }
+
+    // Render a block for a record type (A / AAAA / CNAME) with TTL
+    function renderRecordBlock(typeLabel, answers) {
+      if (!answers || !answers.length) return;
+      const wrap = document.createElement('div');
+      wrap.className = 'record';
+      const h = document.createElement('h3');
+      h.textContent = `${typeLabel} Records`;
+      wrap.appendChild(h);
+
+      answers.forEach(a => {
+        const val = typeLabel === 'CNAME' ? (a.data || '').replace(/\.$/, '') : a.data;
+        const row = document.createElement('div');
+        row.className = 'kv';
+        row.innerHTML = `<code>${val}</code><span title="Time To Live">TTL: ${a.TTL}s</span>`;
+        wrap.appendChild(row);
+      });
+      resultsEl.appendChild(wrap);
+    }
+
+    // Update the quick summary using the first answers found for each type
+    function updateSummary({ a = [], aaaa = [], cname = [] }) {
+      if (a.length) {
+        sumA.textContent = a[0].data;
+        // Prefer IPv4 as copy target if present
+        copyTargetIP = a[0].data;
+        copyTargetLabel = 'IPv4';
+        copyBtn.textContent = 'Copy IPv4';
+        copyBtn.disabled = false;
+      }
+      if (aaaa.length) {
+        sumAAAA.textContent = aaaa[0].data;
+        // If no IPv4, pick IPv6 as copy target
+        if (!copyTargetIP) {
+          copyTargetIP = aaaa[0].data;
+          copyTargetLabel = 'IPv6';
+          copyBtn.textContent = 'Copy IPv6';
+          copyBtn.disabled = false;
+        }
+      }
+      if (cname.length) {
+        sumCNAME.textContent = (cname[0].data || '').replace(/\.$/, '');
+      }
+    }
+
+    // Main resolve flow: try A → AAAA → CNAME, while keeping things easy to read
+    async function handleResolve(host) {
+      resultsEl.innerHTML = '';
+      resetSummary();
+      setStatus(`Resolving ${host} …`);
+
+      // Type codes: A=1, AAAA=28, CNAME=5
+      const TYPES = { A:1, AAAA:28, CNAME:5 };
+      let found = false;
+
+      try {
+        // Try A
+        const aResp = await dohResolve(host, TYPES.A);
+        const aAns = (aResp.Answer || []).filter(x => x.type === TYPES.A);
+        if (aAns.length) {
+          found = true;
+          renderRecordBlock('A', aAns);
+          updateSummary({ a: aAns });
+          setStatus(`Found IPv4 address${aAns.length>1?'es':''}.`, 'ok');
+        } else {
+          setStatus('No IPv4 found; checking IPv6 …', 'warn');
+        }
+
+        // Try AAAA (we do it regardless to fill summary clearly)
+        try {
+          const aaaaResp = await dohResolve(host, TYPES.AAAA);
+          const aaaaAns = (aaaaResp.Answer || []).filter(x => x.type === TYPES.AAAA);
+          if (aaaaAns.length) {
+            found = true;
+            renderRecordBlock('AAAA', aaaaAns);
+            updateSummary({ aaaa: aaaaAns });
+            if (!aAns.length) setStatus(`Found IPv6 address${aaaaAns.length>1?'es':''}.`, 'ok');
+          }
+        } catch {}
+
+        // Try CNAME (alias), useful to show even if IPs exist
+        try {
+          const cnameResp = await dohResolve(host, TYPES.CNAME);
+          const cnameAns = (cnameResp.Answer || []).filter(x => x.type === TYPES.CNAME);
+          if (cnameAns.length) {
+            found = true;
+            renderRecordBlock('CNAME', cnameAns);
+            updateSummary({ cname: cnameAns });
+            if (!aAns.length && copyTargetIP === '') setStatus('Alias (CNAME) found. No direct IP.', 'warn');
+          }
+        } catch {}
+
+      } catch (err) {
+        setStatus(`Error: ${(err && err.message) || 'Failed to resolve'}`);
+      }
+
+      if (!found) {
+        setStatus('No records found. Check the hostname and try again.');
+      }
+    }
+
+    // Form submit: Enter key triggers resolve
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const host = extractHostname(input.value);
+      if (!host) {
+        setStatus('Please enter a valid hostname or URL.');
+        resultsEl.innerHTML = '';
+        resetSummary();
+        return;
+      }
+      handleResolve(host);
+    });
+
+    // Copy whichever IP is currently selected (IPv4 preferred, else IPv6)
+    copyBtn.addEventListener('click', async () => {
+      if (!copyTargetIP) return;
+      try {
+        await navigator.clipboard.writeText(copyTargetIP);
+        setStatus(`Copied ${copyTargetLabel} (${copyTargetIP}) to clipboard.`, 'ok');
+      } catch {
+        setStatus('Could not copy to clipboard.');
+      }
+    });
+
+    // Focus input on load for convenience
+    window.addEventListener('load', () => input.focus());
+  </script>
+</body>
+</html>
